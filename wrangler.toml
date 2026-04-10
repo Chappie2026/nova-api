@@ -1,0 +1,13 @@
+name = "nova-api"
+main = "src/index.js"
+compatibility_date = "2026-04-02"
+workers_dev = true
+
+[vars]
+CF_ACCOUNT_ID = "7a62c8534cbde812efe891c21a6ff42e"
+AI_GATEWAY_SLUG = "visionary-ai-gateway"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nova-leads"
+database_id = "fde6114c-5a21-431c-9719-095a87a2e076"
