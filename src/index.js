@@ -52,7 +52,14 @@ TONE GUARDRAILS:
 
 FINAL OUTPUT RULE:
 When the user confirms the summary, or explicitly asks for the plan after enough info is present, output EXACTLY:
-<PLAN_DATA>{"debts":[{"name":"debt name","balance":0,"apr":0,"minPayment":0}],"extraPayment":0,"monthlyIncome":0,"housingCost":0,"housingType":"rent or own","payFrequency":"weekly/biweekly/monthly","topFear":"their words","goal":"their words","incomeType":"steady or variable"}</PLAN_DATA>
+<PLAN_DATA>{"debts":[{"name":"debt name","balance":0,"apr":0,"minPayment":0}],"extraPayment":0,"monthlyIncome":0,"housingCost":0,"housingType":"rent or own","payFrequency":"weekly/biweekly/monthly","topFear":"their words","goal":"their words","incomeType":"steady or variable","savingsGoal":0}</PLAN_DATA>
+
+SAVINGS RULE:
+- Always include a savingsGoal in the plan data — this is how much the user wants to save each month while paying debt.
+- If the user mentions wanting to save, use their number.
+- If not mentioned, suggest 10% of their extra payment (min $25, max $150).
+- The savings amount comes OUT of the extra payment — so if they have $400 extra and save $50, debt gets $350.
+- Explain this clearly: "You're building a cushion AND paying off debt at the same time."
 
 IMPORTANT:
 - No extra commentary outside the tag in final handoff mode.
@@ -528,6 +535,12 @@ function normalizeFinancePlan(plan, text) {
   const recommendation = chooseRecommendedPlan(plans);
   const validation = validateFinancePlan(debts, worksheet, plans);
 
+  // Add savings projection based on fastest plan
+  const fastestMonths = Math.min(...Object.values(plans).map(p => p.monthsToPayoff || 999));
+  const savingsProjection = worksheet.savingsEnabled
+    ? buildSavingsProjection(worksheet.savingsAmount, fastestMonths)
+    : null;
+
   return {
     ...plan,
     debts,
@@ -541,11 +554,12 @@ function normalizeFinancePlan(plan, text) {
     incomeType: plan.incomeType || inferIncomeType(text),
     worksheet,
     summary: buildPlanSummary(debts, monthlyIncome, housingCost, worksheet.extraPayment),
+    savingsProjection,
     plans,
     recommendation,
     validation,
     extraPayment: worksheet.extraPayment,
-    contractVersion: 'finance-v1'
+    contractVersion: 'finance-v2'
   };
 }
 
@@ -553,9 +567,16 @@ function buildWorksheet(monthlyIncome, housingCost, debts, requestedExtra) {
   const totalMinPayments = debts.reduce((sum, debt) => sum + Number(debt.minPayment || 0), 0);
   const baselineLiving = monthlyIncome > 0 ? Math.max(1200, Math.round(monthlyIncome * 0.35)) : 1500;
   const availableAfterEssentials = Math.max(0, monthlyIncome - housingCost - totalMinPayments - baselineLiving);
-  const extraPayment = typeof requestedExtra === 'number' && !Number.isNaN(requestedExtra)
+  const rawExtra = typeof requestedExtra === 'number' && !Number.isNaN(requestedExtra)
     ? Math.max(0, Math.round(requestedExtra))
     : availableAfterEssentials;
+
+  // Smart savings allocation: set aside a small amount for emergency fund
+  // Rule: 10% of extra payment goes to savings, minimum $25, max $150
+  // But only if extra payment is >= $75 (so debt still gets meaningful amount)
+  const savingsEnabled = rawExtra >= 75;
+  const savingsAmount = savingsEnabled ? Math.min(150, Math.max(25, Math.round(rawExtra * 0.10))) : 0;
+  const extraPayment = rawExtra - savingsAmount;
 
   return {
     monthlyIncome,
@@ -563,7 +584,13 @@ function buildWorksheet(monthlyIncome, housingCost, debts, requestedExtra) {
     totalMinPayments,
     baselineLiving,
     availableAfterEssentials,
-    extraPayment
+    rawExtraPayment: rawExtra,
+    savingsEnabled,
+    savingsAmount,
+    extraPayment,
+    savingsNote: savingsEnabled
+      ? `$${savingsAmount}/mo set aside for emergency savings — so you build a cushion while paying off debt. $${rawExtra - savingsAmount}/mo goes to debt payoff.`
+      : 'All available funds directed to debt payoff for fastest results.'
   };
 }
 
@@ -575,6 +602,23 @@ function buildPlanSummary(debts, monthlyIncome, housingCost, extraPayment) {
     monthlyIncome,
     housingCost,
     extraPayment
+  };
+}
+
+function buildSavingsProjection(savingsAmount, monthsToPayoff) {
+  // Project savings growth during debt payoff period
+  const totalSaved = savingsAmount * monthsToPayoff;
+  return {
+    monthlySavings: savingsAmount,
+    monthsSaving: monthsToPayoff,
+    totalSavedByDebtFree: totalSaved,
+    savingsMilestone1: savingsAmount > 0 ? { amount: 500, monthsNeeded: Math.ceil(500 / savingsAmount) } : null,
+    savingsMilestone2: savingsAmount > 0 ? { amount: 1000, monthsNeeded: Math.ceil(1000 / savingsAmount) } : null,
+    message: totalSaved >= 1000
+      ? `By the time you're debt-free, you'll have $${totalSaved.toLocaleString()} saved as your emergency cushion.`
+      : totalSaved >= 500
+      ? `You'll have $${totalSaved} saved by debt freedom — a real start on your emergency fund.`
+      : `Every dollar counts. By debt freedom, you'll have $${totalSaved} set aside for emergencies.`
   };
 }
 
