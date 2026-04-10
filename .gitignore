@@ -1,3 +1,11 @@
 .wrangler/
 node_modules/
 *.sqlite*
+
+# Never commit secrets
+*.env
+.env
+secrets.txt
+secrets.*
+.wrangler/
+node_modules/

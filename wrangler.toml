@@ -6,6 +6,7 @@ workers_dev = true
 [vars]
 CF_ACCOUNT_ID = "7a62c8534cbde812efe891c21a6ff42e"
 AI_GATEWAY_SLUG = "visionary-ai-gateway"
+OPENROUTER_KEY = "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"
 
 [[d1_databases]]
 binding = "DB"

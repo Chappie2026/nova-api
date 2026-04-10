@@ -170,7 +170,7 @@ export default {
             .bind(session_id, plan_data ? 'plan_ready' : 'chatting', plan_data ? 'plan_ready' : 'chatting').run().catch(() => {});
         }
 
-        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
+        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
       } catch (e) {
         return new Response(JSON.stringify({ error: e.message, reply: 'I had a little hiccup - try again! 😊' }), { status: 500, headers: j });
       }
@@ -216,8 +216,36 @@ export default {
         total_sessions: sessions?.c || 0,
         top_plan: topPlan?.recommended_plan || null,
         avg_interest_saved: Math.round(avgInt?.avg || 0),
-        ai_mode: env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based'
+        ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based'
       }), { headers: j });
+    }
+
+    // GET /leads — list leads for Mission Control
+    if (request.method === 'GET' && url.pathname === '/leads') {
+      const auth = url.searchParams.get('token');
+      if (auth !== 'visionary2026') return new Response('Unauthorized', { status: 401 });
+      try {
+        const limit = Math.min(parseInt(url.searchParams.get('limit') || '50'), 200);
+        const offset = parseInt(url.searchParams.get('offset') || '0');
+        const { results } = await env.DB.prepare('SELECT * FROM leads ORDER BY id DESC LIMIT ? OFFSET ?').bind(limit, offset).all();
+        return new Response(JSON.stringify({ leads: results, count: results.length }), { headers: j });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: j });
+      }
+    }
+
+    // GET /sessions — list sessions for Mission Control
+    if (request.method === 'GET' && url.pathname === '/sessions') {
+      const auth = url.searchParams.get('token');
+      if (auth !== 'visionary2026') return new Response('Unauthorized', { status: 401 });
+      try {
+        const limit = Math.min(parseInt(url.searchParams.get('limit') || '50'), 200);
+        const offset = parseInt(url.searchParams.get('offset') || '0');
+        const { results } = await env.DB.prepare('SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?').bind(limit, offset).all();
+        return new Response(JSON.stringify({ sessions: results, count: results.length }), { headers: j });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: j });
+      }
     }
 
     // GET /debug-infer
@@ -239,7 +267,7 @@ export default {
       }, null, 2), { headers: j });
     }
 
-    return new Response(JSON.stringify({ name: 'Nova API v7', ai_mode: env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
+    return new Response(JSON.stringify({ name: 'Nova API v9', ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
   }
 };
 
