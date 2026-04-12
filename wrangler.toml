@@ -6,7 +6,9 @@ workers_dev = true
 [vars]
 CF_ACCOUNT_ID = "7a62c8534cbde812efe891c21a6ff42e"
 AI_GATEWAY_SLUG = "visionary-ai-gateway"
-OPENROUTER_KEY = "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"
+OPENROUTER_KEY = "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"
+MEMORY_URL = "https://burner-contributors-thin-adjusted.trycloudflare.com"
+MEMORY_TOKEN = "openclaw-admin-2026"
 
 [[d1_databases]]
 binding = "DB"

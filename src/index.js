@@ -90,12 +90,47 @@ export default {
         let reply = '';
         let plan_data = null;
 
+        // ─── MEMORY: Fetch client's past memories ───
+        let clientMemories = [];
+        let memoryContext = '';
+        const clientId = session_id || null; // session_id IS the client_id for isolation
+        if (clientId && env.MEMORY_URL && env.MEMORY_TOKEN) {
+          try {
+            const memRes = await fetch(`${env.MEMORY_URL}/query_text`, {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${env.MEMORY_TOKEN}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                agent: 'nova',
+                department: 'nova',
+                client_id: clientId,
+                limit: 20,
+              }),
+            });
+            if (memRes.ok) {
+              const memData = await memRes.json();
+              clientMemories = memData.results || [];
+              if (clientMemories.length > 0) {
+                memoryContext = '\n\nCLIENT MEMORY (from past sessions — use this to personalize):\n' +
+                  clientMemories.map(m => `[${m.category}] ${m.content}`).join('\n');
+              }
+            }
+          } catch (e) {
+            // Memory fetch failed — continue without it
+          }
+        }
+
         if (isNewSession) {
           const nameMatch = String(message).match(/signed in as\s+([^\.\]\n]+)/i);
           const firstName = nameMatch?.[1]?.trim();
-          reply = firstName
-            ? `Hey ${firstName} - I'm glad you're here. Before we get into numbers, what's been the hardest part of dealing with the debt lately?`
-            : `Hey - I'm glad you're here. Before we get into numbers, what's been the hardest part of dealing with the debt lately?`;
+          const returnGreeting = clientMemories.length > 0
+            ? `Hey${firstName ? ' ' + firstName : ''}! Good to see you again. ` +
+              (clientMemories.find(m => m.category === 'profile')?.content || 'I remember where we left off.') +
+              ' What would you like to pick up on?'
+            : `Hey${firstName ? ' ' + firstName : ''} - I'm glad you're here. Before we get into numbers, what's been the hardest part of dealing with the debt lately?`;
+          reply = returnGreeting;
         }
 
         const wantsPlan = /show me (my )?plan|build my plan|give me the plan|show us the plan|please show me my plan|show me options|quickest way out|need conservative plan|steady reliable plan|aggressive wealth building plan|simple honest plan|yes that.s right|looks right|that.s correct|correct/i.test(message);
@@ -103,26 +138,30 @@ export default {
         const recentText = safeContext.map(m => `${m.role}: ${m.content}`).join('\n') + `\nuser: ${message}`;
         const debtMentions = (recentText.match(/(credit card|card|loan|mortgage|medical|collections|apr|percent|minimum|min payment)/gi) || []).length;
 
-        // Always try Claude first when available — it produces better PLAN_DATA
-        if (!reply && env.ANTHROPIC_KEY) {
+        // Use Gemma 4 via OpenRouter — cheaper and strong for structured output
+        if (!reply && env.OPENROUTER_KEY) {
           try {
-            const messages = [...safeContext.slice(-20), { role: 'user', content: message }];
-            const resp = await fetch(`https://gateway.ai.cloudflare.com/v1/${env.CF_ACCOUNT_ID}/${env.AI_GATEWAY_SLUG}/anthropic/v1/messages`, {
+            const chatMessages = [
+              { role: 'system', content: NOVA_SYSTEM + memoryContext },
+              ...safeContext.slice(-20),
+              { role: 'user', content: message }
+            ];
+            const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
               method: 'POST',
               headers: {
-                'x-api-key': env.ANTHROPIC_KEY,
-                'anthropic-version': '2023-06-01',
-                'Content-Type': 'application/json'
+                'Authorization': `Bearer ${env.OPENROUTER_KEY}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': 'https://visionary-consultant.pages.dev',
               },
               body: JSON.stringify({
-                model: 'claude-haiku-4-5',
+                model: 'google/gemma-4-26b-a4b-it',
                 max_tokens: 800,
-                system: NOVA_SYSTEM,
-                messages
+                messages: chatMessages,
+                temperature: 0.5,
               })
             });
             const data = await resp.json();
-            reply = data.content?.[0]?.text || '';
+            reply = data.choices?.[0]?.message?.content || '';
           } catch (e) {
             // Fall through to rule-based
           }
@@ -170,7 +209,16 @@ export default {
             .bind(session_id, plan_data ? 'plan_ready' : 'chatting', plan_data ? 'plan_ready' : 'chatting').run().catch(() => {});
         }
 
-        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
+        // ─── MEMORY: Store conversation point for this client ───
+        if (clientId && env.MEMORY_URL && env.MEMORY_TOKEN) {
+          try {
+            await storeMemoryAsync(env, clientId, message, reply, plan_data, recentText);
+          } catch (e) {
+            // Memory store failed — don't block the response
+          }
+        }
+
+        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based' }), { headers: j });
       } catch (e) {
         return new Response(JSON.stringify({ error: e.message, reply: 'I had a little hiccup - try again! 😊' }), { status: 500, headers: j });
       }
@@ -216,7 +264,7 @@ export default {
         total_sessions: sessions?.c || 0,
         top_plan: topPlan?.recommended_plan || null,
         avg_interest_saved: Math.round(avgInt?.avg || 0),
-        ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based'
+        ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based'
       }), { headers: j });
     }
 
@@ -267,9 +315,108 @@ export default {
       }, null, 2), { headers: j });
     }
 
-    return new Response(JSON.stringify({ name: 'Nova API v9', ai_mode: env.OPENROUTER_KEY ? 'qwen-3.6-plus' : env.ANTHROPIC_KEY ? 'claude-haiku' : 'rule-based' }), { headers: j });
+    return new Response(JSON.stringify({ name: 'Nova API v9', ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based' }), { headers: j });
   }
 };
+
+// ─── Memory Functions ───────────────────────────────────────────────
+
+async function storeMemoryAsync(env, clientId, userMessage, novaReply, planData, contextText) {
+  // Store key conversation points per client into the MemoryManager
+  const stores = [];
+
+  // 1. Store the user message as a conversation point
+  const category = categorizeMessage(userMessage, planData);
+  if (category && userMessage.length > 5) {
+    stores.push({
+      agent: 'nova',
+      department: 'nova',
+      client_id: clientId,
+      content: userMessage.slice(0, 500),
+      category: category,
+    });
+  }
+
+  // 2. If a plan was generated, store the plan summary
+  if (planData) {
+    const debts = planData.debts || [];
+    const summary = debts.map(d => `${d.name}: $${d.balance} at ${d.apr}% ($${d.minPayment}/mo)`).join('; ');
+    stores.push({
+      agent: 'nova',
+      department: 'nova',
+      client_id: clientId,
+      content: `PLAN: ${summary}. Extra: $${planData.extraPayment || 0}/mo. Income: $${planData.monthlyIncome || '?'}. Method: ${planData.recommendation?.plan || 'hybrid'}`,
+      category: 'plan',
+      metadata: { has_plan: true, debt_count: debts.length },
+    });
+
+    // Store profile details
+    const profile = [];
+    if (planData.monthlyIncome) profile.push(`Income: $${planData.monthlyIncome}`);
+    if (planData.housingCost) profile.push(`Housing: $${planData.housingCost} (${planData.housingType || 'unknown'})`);
+    if (planData.topFear) profile.push(`Fear: ${planData.topFear}`);
+    if (planData.goal) profile.push(`Goal: ${planData.goal}`);
+    if (planData.lifeContext && planData.lifeContext !== 'not captured') profile.push(`Context: ${planData.lifeContext}`);
+    if (profile.length) {
+      stores.push({
+        agent: 'nova',
+        department: 'nova',
+        client_id: clientId,
+        content: profile.join('. '),
+        category: 'profile',
+        metadata: { source: 'plan_data' },
+      });
+    }
+  }
+
+  // Execute all stores (awaited so they complete before response)
+  for (const store of stores) {
+    try {
+      await fetch(`${env.MEMORY_URL}/store_text`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${env.MEMORY_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(store),
+      });
+    } catch (e) {
+      // Individual store failed — continue with others
+    }
+  }
+}
+
+function categorizeMessage(message, planData) {
+  const m = message.toLowerCase();
+  // Skip system messages
+  if (/^\[new session\]/i.test(m)) return null;
+  // Skip very short messages
+  if (m.length < 10) return null;
+
+  // Debt details
+  if (/(credit card|loan|owe|balance|apr|interest rate|minimum payment)/i.test(m) ||
+      /\$[\d,]+.*(at|%)|\d+%.*\$[\d,]+/i.test(m)) {
+    return 'debt';
+  }
+  // Income/expense details
+  if (/(income|salary|take.home|rent|mortgage|paying|a month|per month|monthly)/i.test(m)) {
+    return 'income';
+  }
+  // Emotional state
+  if (/(scared|worried|stressed|overwhelmed|ashamed|can't sleep|anxious|nervous|hopeless)/i.test(m)) {
+    return 'emotion';
+  }
+  // Goals
+  if (/(goal|want to|hope to|dream of|planning to|saving for|buy a|be debt)/i.test(m)) {
+    return 'goal';
+  }
+  // Plan request
+  if (/(show me.*plan|build.*plan|give me.*plan|what.s next|ready for.*plan)/i.test(m)) {
+    return 'plan_request';
+  }
+  // General conversation
+  return 'conversation';
+}
 
 function getRuleBasedReply(message, context) {
   const m = message.toLowerCase();
