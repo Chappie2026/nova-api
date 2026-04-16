@@ -138,7 +138,42 @@ export default {
         const recentText = safeContext.map(m => `${m.role}: ${m.content}`).join('\n') + `\nuser: ${message}`;
         const debtMentions = (recentText.match(/(credit card|card|loan|mortgage|medical|collections|apr|percent|minimum|min payment)/gi) || []).length;
 
-        // Use Gemma 4 via OpenRouter — cheaper and strong for structured output
+        // Use Google Gemini free tier API
+        if (!reply && env.GEMINI_KEY) {
+          try {
+            const chatMessages = [
+              ...safeContext.slice(-20),
+              { role: 'user', content: message }
+            ];
+            // Gemini API uses contents array format
+            const contents = [];
+            // System instruction passed separately
+            for (const msg of chatMessages) {
+              contents.push({
+                role: msg.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: msg.content }]
+              });
+            }
+            const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_KEY}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                system_instruction: { parts: [{ text: NOVA_SYSTEM + memoryContext }] },
+                contents,
+                generationConfig: {
+                  maxOutputTokens: 800,
+                  temperature: 0.5,
+                },
+              })
+            });
+            const data = await resp.json();
+            reply = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          } catch (e) {
+            // Fall through to rule-based
+          }
+        }
+
+        // Fallback: OpenRouter (paid, only if Gemini fails)
         if (!reply && env.OPENROUTER_KEY) {
           try {
             const chatMessages = [
@@ -218,7 +253,7 @@ export default {
           }
         }
 
-        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based' }), { headers: j });
+        return new Response(JSON.stringify({ reply, plan_data, ai_mode: env.GEMINI_KEY ? 'gemini-2.0-flash' : (env.OPENROUTER_KEY ? 'gemma-4-26b-moe-fallback' : 'rule-based') }), { headers: j });
       } catch (e) {
         return new Response(JSON.stringify({ error: e.message, reply: 'I had a little hiccup - try again! 😊' }), { status: 500, headers: j });
       }
@@ -239,12 +274,35 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/lead') {
       try {
-        const { first_name, email, phone, feedback, recommended_plan, months_to_free, interest_saved, top_fear, goal } = await request.json();
+        const { first_name, email, phone, feedback, recommended_plan, months_to_free, interest_saved, top_fear, goal, plan_data } = await request.json();
         if (!first_name || !email) return new Response(JSON.stringify({ error: 'name and email required' }), { status: 400, headers: j });
         const feedbackText = feedback || (top_fear ? `Fear: ${top_fear}. Goal: ${goal}` : null);
         await env.DB.prepare('INSERT INTO leads (first_name, email, phone, feedback, recommended_plan, months_to_free, interest_saved) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .bind(first_name, email, phone || null, feedbackText, recommended_plan || null, months_to_free || null, interest_saved || null).run();
-        return new Response(JSON.stringify({ success: true }), { headers: j });
+
+        // Send plan email via Resend
+        if (env.RESEND_KEY) {
+          try {
+            const planHtml = buildPlanEmail(first_name, plan_data, recommended_plan, months_to_free, interest_saved);
+            await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${env.RESEND_KEY}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: 'Nova Debt Coach <onboarding@resend.dev>',
+                to: [email],
+                subject: `${first_name}, Your Debt Payoff Plan is Ready 🎉`,
+                html: planHtml,
+              }),
+            });
+          } catch (emailErr) {
+            // Email failed — don't block the lead save
+          }
+        }
+
+        return new Response(JSON.stringify({ success: true, email_sent: !!env.RESEND_KEY }), { headers: j });
       } catch (e) {
         return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: j });
       }
@@ -264,7 +322,7 @@ export default {
         total_sessions: sessions?.c || 0,
         top_plan: topPlan?.recommended_plan || null,
         avg_interest_saved: Math.round(avgInt?.avg || 0),
-        ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based'
+        ai_mode: env.GEMINI_KEY ? 'gemini-2.0-flash' : (env.OPENROUTER_KEY ? 'gemma-4-26b-moe-fallback' : 'rule-based')
       }), { headers: j });
     }
 
@@ -315,7 +373,7 @@ export default {
       }, null, 2), { headers: j });
     }
 
-    return new Response(JSON.stringify({ name: 'Nova API v9', ai_mode: env.OPENROUTER_KEY ? 'gemma-4-26b-moe' : 'rule-based' }), { headers: j });
+    return new Response(JSON.stringify({ name: 'Nova API v10', ai_mode: env.GEMINI_KEY ? 'gemini-2.0-flash' : (env.OPENROUTER_KEY ? 'gemma-4-26b-moe-fallback' : 'rule-based') }), { headers: j });
   }
 };
 

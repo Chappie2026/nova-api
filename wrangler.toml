@@ -6,9 +6,11 @@ workers_dev = true
 [vars]
 CF_ACCOUNT_ID = "7a62c8534cbde812efe891c21a6ff42e"
 AI_GATEWAY_SLUG = "visionary-ai-gateway"
-OPENROUTER_KEY = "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"
-MEMORY_URL = "https://burner-contributors-thin-adjusted.trycloudflare.com"
+OPENROUTER_KEY = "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"
+GEMINI_KEY = "AIzaSyBAQAb8RN6Kr5LBmROZU8NlgOzwUKHtF2AQV_6II-x1xxSUnacmxEg"
+MEMORY_URL = "https://particularly-fence-frankfurt-black.trycloudflare.com"
 MEMORY_TOKEN = "openclaw-admin-2026"
+RESEND_KEY = "re_TXCzCVVU_MWtdjT3k6vALFKvTmWibYnRL"
 
 [[d1_databases]]
 binding = "DB"
